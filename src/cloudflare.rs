@@ -8,8 +8,9 @@
 //! - [`Team`] holds one Access team's signing keys: fetched when a token first needs one,
 //!   trusted for [`MAX_AGE`], and fetched again at most once a minute. Every check an app makes
 //!   against the team goes through one `Team` and its clones, so one floor holds for them all.
-//! - [`Login`], from [`Team::login`], verifies a person's login to one Access application, as
-//!   [`crate::Auth::Cloudflare`] does for an admin page.
+//! - [`Login`], from [`Team::login`], verifies a person's login to one Access application. In
+//!   [`crate::Auth::Cloudflare`], for an admin page, it reads no claim past the four required.
+//!   In a [`crate::PersonGate`], it reads the login's `email` too, and nothing else.
 //! - [`ServiceToken`], from [`Team::service_token`], verifies a service token's, for a gate of
 //!   the app's own.
 //!
@@ -24,9 +25,11 @@ use std::sync::Arc;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{Algorithm, Validation, decode, decode_header};
+use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use url::Url;
 
+use crate::Person;
 use keys::TeamKeys;
 pub use keys::{BuildError, FetchFailure, KeysError, KeysState, KeysWatch, MAX_AGE};
 
@@ -96,6 +99,33 @@ impl Login {
     pub(crate) async fn verify(&self, headers: &HeaderMap) -> Result<(), VerifyError> {
         self.0.verify::<IgnoredAny>(headers).await.map(drop)
     }
+
+    /// The person the request's one `Cf-Access-Jwt-Assertion` names by its `email`, once it
+    /// checks out as [`Login::verify`] checks it. `Ok(None)` for a token that checks out with no
+    /// usable email. No other claim is read.
+    pub(crate) async fn person(&self, headers: &HeaderMap) -> Result<Option<Person>, VerifyError> {
+        let claims = self.0.verify::<PersonClaims>(headers).await?;
+        Ok(match claims.email {
+            Some(Claimed::Text(email)) => Person::from_claim(email),
+            _ => None,
+        })
+    }
+}
+
+/// The one claim [`Login::person`] reads. Any `email` that serde_json can read parses, so a
+/// token is refused by the check it failed. An `email` it cannot read is
+/// [`TokenError::Malformed`], as [`crate::PersonGate`] says.
+#[derive(Deserialize)]
+struct PersonClaims {
+    email: Option<Claimed>,
+}
+
+/// An `email` claim's value. Anything but a string is dropped.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Claimed {
+    Text(String),
+    Other(IgnoredAny),
 }
 
 impl ServiceToken {

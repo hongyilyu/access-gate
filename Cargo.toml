@@ -6,7 +6,7 @@ rust-version = "1.98"
 license = "MIT"
 repository = "https://github.com/hongyilyu/access-gate"
 publish = false
-description = "Checks Cloudflare Access's JWT again in the app behind it, and gates an admin page on it."
+description = "Checks Cloudflare Access's JWT again in the app behind it, and gates its admin page, or its pages that keep each person's data apart, on it."
 
 [dependencies]
 # The request's method and headers, and the refusal's status: the types axum 0.8 re-exports.
@@ -16,7 +16,8 @@ http = "1.5.0"
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
 # Fetches the team's keys, and nothing else.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
-serde = "1.0.229"
+# `derive`, for the one claim a PersonGate reads.
+serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
 # `Mutex`, held across a key fetch, the task each fetch runs on, and the monotonic clock the key
 # cache reads.
@@ -24,9 +25,15 @@ tokio = { version = "1.53.1", features = ["rt", "sync", "time"] }
 url = "2.5.8"
 
 [dev-dependencies]
+# The fake team in tests/support signs with aws-lc-rs, not with the jsonwebtoken that verifies.
+aws-lc-rs = "1.19.0"
+base64 = "0.22.1"
+serde_json = "1.0.154"
 # `macros` for `#[tokio::test]`, `test-util` for tokio::time::pause, so the key-cache tests move
 # the cache's clock, and `net` and `io-util` for their fake keys endpoint on 127.0.0.1.
 tokio = { version = "1.53.1", features = ["macros", "test-util", "net", "io-util"] }
+# Serves the fake team's keys on 127.0.0.1 for tests/support, and counts the fetches.
+wiremock = "0.6.5"
 
 [lints.rust]
 unsafe_code = "forbid"
