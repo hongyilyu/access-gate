@@ -157,9 +157,12 @@ fn admission(writes: bool) -> Admission {
     }
 }
 
-/// Someone a [`PersonGate`] admitted, by the `email` claim of their verified JWT, exactly as
-/// Cloudflare signed it: no case folded, nothing trimmed. Two are equal when their emails are
-/// equal byte for byte. Only the gate makes one.
+/// Someone a [`PersonGate`] admitted, by the `email` claim of their verified JWT with its ASCII
+/// letters lowercased, so `Mom@Example.com` and `mom@example.com` are one person. Nothing else
+/// in it changes. Nothing is trimmed, and no letter past ASCII is folded, since Unicode
+/// lowercasing turns a Kelvin sign (U+212A) into `k` and so joins two addresses, and its tables
+/// grow with each Unicode version Rust takes up. Two are equal when their emails are equal byte
+/// for byte. Only the gate makes one.
 ///
 /// `Debug` prints `Person(..)`, so `{:?}` of a `Person`, or of a value that holds one such as
 /// what [`PersonGate::admit`] returns, never prints the email. The request's own headers still
@@ -170,7 +173,8 @@ pub struct Person {
 }
 
 impl Person {
-    /// The email, never empty: the key an app keeps this person's data under.
+    /// The email, ASCII-lowercased and never empty: the key an app keeps this person's data
+    /// under.
     pub fn email(&self) -> &str {
         &self.email
     }

@@ -102,11 +102,15 @@ impl Login {
 
     /// The person the request's one `Cf-Access-Jwt-Assertion` names by its `email`, once it
     /// checks out as [`Login::verify`] checks it. `Ok(None)` for a token that checks out with no
-    /// usable email. The email is kept exactly as signed. No other claim is read.
+    /// usable email. The email's ASCII letters are lowercased, and nothing else in it changes.
+    /// No other claim is read.
     pub(crate) async fn person(&self, headers: &HeaderMap) -> Result<Option<Person>, VerifyError> {
         let claims = self.0.verify::<PersonClaims>(headers).await?;
         Ok(match claims.email {
-            Some(Claimed::Text(email)) if !email.is_empty() => Some(Person { email }),
+            Some(Claimed::Text(mut email)) if !email.is_empty() => {
+                email.make_ascii_lowercase();
+                Some(Person { email })
+            }
             _ => None,
         })
     }

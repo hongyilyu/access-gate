@@ -177,7 +177,7 @@ mod verified {
     }
 
     #[tokio::test]
-    async fn a_verified_login_is_the_person_its_email_names_exactly_as_signed() {
+    async fn a_verified_login_is_the_person_its_email_names_with_ascii_letters_lowercased() {
         let team = Team::start().await;
         let gate = family(&team);
         let mom = sign(&team.login(FAMILY, "Mom@Example.com"));
@@ -185,7 +185,7 @@ mod verified {
             .admit(&Method::GET, &request(&mom, None))
             .await
             .unwrap();
-        assert_eq!(person.email(), "Mom@Example.com");
+        assert_eq!(person.email(), "mom@example.com");
         assert!(matches!(admission, Admission::Read));
 
         let write = gate.admit(&Method::POST, &request(&mom, Some(APP))).await;
@@ -201,19 +201,30 @@ mod verified {
         assert_eq!(again, person);
         assert!(matches!(admission, Admission::Read));
 
-        for email in [
-            "mom@example.com",
-            " Mom@Example.com",
-            "Mom@Example.com ",
-            "\tMom@Example.com\n",
-            "Zoë@Example.com",
+        for email in ["mom@example.com", "MOM@EXAMPLE.COM", "mOm@eXaMpLe.CoM"] {
+            let token = sign(&team.login(FAMILY, email));
+            let (same, _) = gate
+                .admit(&Method::GET, &request(&token, None))
+                .await
+                .unwrap();
+            assert_eq!(same, person, "{email:?}");
+        }
+
+        // Only ASCII letters fold. Whitespace stays, and so does every letter past ASCII.
+        for (email, kept) in [
+            (" Mom@Example.com", " mom@example.com"),
+            ("Mom@Example.com ", "mom@example.com "),
+            ("\tMom@Example.com\n", "\tmom@example.com\n"),
+            ("Zoë@Example.com", "zoë@example.com"),
+            ("ZOË@Example.com", "zoË@example.com"),
+            ("\u{212A}id@example.com", "\u{212A}id@example.com"),
         ] {
             let token = sign(&team.login(FAMILY, email));
             let (other, _) = gate
                 .admit(&Method::GET, &request(&token, None))
                 .await
                 .unwrap();
-            assert_eq!(other.email(), email, "{email:?}");
+            assert_eq!(other.email(), kept, "{email:?}");
             assert_ne!(other, person, "{email:?}");
         }
     }

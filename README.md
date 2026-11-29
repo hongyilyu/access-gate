@@ -22,7 +22,7 @@ To add another way, add a variant and its module, and give its error a variant i
 
 `PersonGate` is for pages that keep each person's data apart. It verifies a Cloudflare Access login as `Auth::Cloudflare` does, in the same order, and answers `(Person, Admission)`.
 
-- `Person::email()` is the identity such an app keeps each person's data under. It is the verified JWT's `email` claim exactly as signed: no case folded, nothing trimmed. It never comes from the `Cf-Access-Authenticated-User-Email` header. The Allow policy still decides who gets in, and the gate compares the email to nothing.
+- `Person::email()` is the identity such an app keeps each person's data under. It is the verified JWT's `email` claim with its ASCII letters lowercased, so `Mom@Example.com` and `mom@example.com` are one person. Nothing else changes. Nothing is trimmed, and no letter past ASCII is folded, since Unicode lowercasing turns a Kelvin sign (U+212A) into `k` and so joins two addresses, and its tables grow with each Unicode version Rust takes up. It never comes from the `Cf-Access-Authenticated-User-Email` header. The Allow policy still decides who gets in, and the gate compares the email to nothing.
 - A token that fails a check is refused by that check. The exception is a token whose `email` serde_json cannot read, such as a lone surrogate escape or a number past `f64`'s range, or that has a second `email` key. That token is `Malformed`, 401. Cloudflare signs none of these.
 - A login that verifies with no usable email (missing, `null`, not a string, or empty) is `PersonRefusal::NoEmail`, 403. Signing in again would bring the same token.
 - A service token never passes, since it has no `nbf`, which a login must carry.
