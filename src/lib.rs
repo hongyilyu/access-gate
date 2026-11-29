@@ -19,6 +19,8 @@
 
 pub mod cloudflare;
 
+use std::fmt;
+
 use http::header::{ORIGIN, REFERER};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
 use url::{Origin, Url};
@@ -75,16 +77,96 @@ impl AdminGate {
     /// names. It reads only the method and the headers, so it runs before any of the body is
     /// read.
     pub async fn admit(&self, method: &Method, headers: &HeaderMap) -> Result<Admission, Refusal> {
-        let writes = !matches!(*method, Method::GET | Method::HEAD);
-        if writes && sent_from(headers, &self.origin) != SentFrom::Here {
-            return Err(Refusal::CrossOrigin);
-        }
+        let writes = writes(method, headers, &self.origin)?;
         self.auth.check(headers).await?;
-        Ok(if writes {
-            Admission::Write(Write(()))
-        } else {
-            Admission::Read
-        })
+        Ok(admission(writes))
+    }
+}
+
+/// The gate of pages that keep each person's data apart. [`PersonGate::admit`] decides in
+/// [`AdminGate`]'s order, and says who:
+///
+/// 1. For any method but GET and HEAD, the Origin rule, exactly as [`AdminGate`]'s:
+///    [`Refusal::CrossOrigin`] before any key work.
+/// 2. The request's login, verified as [`Auth::Cloudflare`] verifies one. A token that fails is
+///    refused by the check it failed, whatever its `email`. A service token has no `nbf`, so it
+///    never passes.
+/// 3. The login's `email`: a [`Person`], or [`PersonRefusal::NoEmail`].
+///
+/// It has no debug bypass, so every [`Person`] comes from a verified JWT.
+pub struct PersonGate {
+    /// The origin a write must come from.
+    origin: Origin,
+    login: cloudflare::Login,
+}
+
+impl PersonGate {
+    /// The gate for pages served at `origin`, which admits the logins `login` verifies.
+    /// Fetches nothing yet.
+    pub fn new(login: cloudflare::Login, origin: Origin) -> PersonGate {
+        PersonGate { origin, login }
+    }
+
+    /// Admits a request with `method` and `headers`, and names who sent it, or says why not,
+    /// in the order the type names. It reads only the method and the headers, so it runs
+    /// before any of the body is read.
+    pub async fn admit(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+    ) -> Result<(Person, Admission), PersonRefusal> {
+        let writes = writes(method, headers, &self.origin)?;
+        let person = self
+            .login
+            .person(headers)
+            .await
+            .map_err(Refusal::from)?
+            .ok_or(PersonRefusal::NoEmail)?;
+        Ok((person, admission(writes)))
+    }
+}
+
+/// Whether a request writes: `false` for GET and HEAD. A write whose `Origin`, or `Referer`
+/// when it sends no `Origin`, does not name `origin` is [`Refusal::CrossOrigin`].
+fn writes(method: &Method, headers: &HeaderMap, origin: &Origin) -> Result<bool, Refusal> {
+    let writes = !matches!(*method, Method::GET | Method::HEAD);
+    if writes && sent_from(headers, origin) != SentFrom::Here {
+        return Err(Refusal::CrossOrigin);
+    }
+    Ok(writes)
+}
+
+/// What an admitted request may do. Called only once every check has passed, so no [`Write`]
+/// exists for a request that was refused.
+fn admission(writes: bool) -> Admission {
+    if writes {
+        Admission::Write(Write(()))
+    } else {
+        Admission::Read
+    }
+}
+
+/// Someone a [`PersonGate`] admitted, by the `email` claim of their verified JWT, exactly as
+/// Cloudflare signed it: no case folded, nothing trimmed. Two are equal when their emails are
+/// equal byte for byte. Only the gate makes one.
+///
+/// `Debug` prints `Person(..)`, so a `{:?}` of a request or of an admission never logs the
+/// email. [`Person::email`] is the one way to it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Person {
+    email: String,
+}
+
+impl Person {
+    /// The email, never empty: the key an app keeps this person's data under.
+    pub fn email(&self) -> &str {
+        &self.email
+    }
+}
+
+impl fmt::Debug for Person {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Person(..)")
     }
 }
 
@@ -125,6 +207,30 @@ impl Refusal {
         match self {
             Refusal::CrossOrigin => StatusCode::FORBIDDEN,
             Refusal::Cloudflare(error) => error.status(),
+        }
+    }
+}
+
+/// Why a [`PersonGate`] refused a request: a check [`AdminGate`] makes too, or a login that
+/// verified but names no one. It holds no claim, so no email reaches a log through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PersonRefusal {
+    /// The Origin rule, or the login's verification.
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+    /// A login that passed every check, whose `email` is missing, `null`, not a string, or
+    /// empty. Signing in again would bring the same token, so it is 403, not 401.
+    #[error("a verified login with no usable email")]
+    NoEmail,
+}
+
+impl PersonRefusal {
+    /// [`Refusal::status`] for a check [`AdminGate`] makes too, and 403 for a login that names
+    /// no one. Every variant is named, so a new one has to be placed.
+    pub fn status(&self) -> StatusCode {
+        match self {
+            PersonRefusal::Refused(refusal) => refusal.status(),
+            PersonRefusal::NoEmail => StatusCode::FORBIDDEN,
         }
     }
 }

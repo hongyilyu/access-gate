@@ -24,9 +24,11 @@ use std::sync::Arc;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::{Algorithm, Validation, decode, decode_header};
+use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use url::Url;
 
+use crate::Person;
 use keys::TeamKeys;
 pub use keys::{BuildError, FetchFailure, KeysError, KeysState, KeysWatch, MAX_AGE};
 
@@ -96,6 +98,35 @@ impl Login {
     pub(crate) async fn verify(&self, headers: &HeaderMap) -> Result<(), VerifyError> {
         self.0.verify::<IgnoredAny>(headers).await.map(drop)
     }
+
+    /// The person the request's one `Cf-Access-Jwt-Assertion` names by its `email`, once it
+    /// checks out as [`Login::verify`] checks it. `Ok(None)` for a token that checks out with no
+    /// usable email. The email is kept exactly as signed. No other claim is read.
+    pub(crate) async fn person(&self, headers: &HeaderMap) -> Result<Option<Person>, VerifyError> {
+        let claims = self.0.verify::<PersonClaims>(headers).await?;
+        Ok(match claims.email {
+            Some(Claimed::Text(email)) if !email.is_empty() => Some(Person { email }),
+            _ => None,
+        })
+    }
+}
+
+/// The one claim [`Login::person`] reads. jsonwebtoken parses the claims before it checks them,
+/// so any `email` that serde_json can read parses, and a token is refused by the check it failed.
+/// An `email` it cannot read, such as a lone surrogate escape, a number past `f64`'s range, or
+/// nesting deeper than 128, fails the parse as [`TokenError::Malformed`] ahead of the checks, as
+/// does a second `email` key. Cloudflare signs none of these.
+#[derive(Deserialize)]
+struct PersonClaims {
+    email: Option<Claimed>,
+}
+
+/// An `email` claim's value. Anything but a string is dropped.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Claimed {
+    Text(String),
+    Other(IgnoredAny),
 }
 
 impl ServiceToken {

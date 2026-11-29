@@ -18,8 +18,8 @@ use url::{Origin, Url};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// The admin application, which an `AdminGate` admits logins to.
-pub const ADMIN: &str = "test-admin-application-aud";
+/// The family's Access application, which a `PersonGate` admits logins to.
+pub const FAMILY: &str = "test-family-application-aud";
 
 /// The origin the app is served at, which a write must come from.
 pub const APP: &str = "https://app.test";
@@ -53,6 +53,11 @@ impl Team {
             .mount(&server)
             .await;
         Team(server)
+    }
+
+    /// The requests the keys endpoint has had.
+    pub async fn fetches(&self) -> usize {
+        self.0.received_requests().await.unwrap().len()
     }
 
     /// The mock's origin, `http://127.0.0.1:PORT`: the issuer its tokens name.
@@ -114,6 +119,14 @@ pub fn sign(claims: &Value) -> String {
     )
     .unwrap();
     format!("{message}.{}", b64(signature))
+}
+
+/// `token` with its payload replaced by `claims`, keeping its header and signature, which did not
+/// sign `claims`. Only the tests that verify a token use it, and only a debug build runs them.
+#[cfg(debug_assertions)]
+pub fn with_payload(token: &str, claims: &Value) -> String {
+    let parts: Vec<&str> = token.split('.').collect();
+    format!("{}.{}.{}", parts[0], b64(claims.to_string()), parts[2])
 }
 
 /// The headers of a request that sends `token` as Access forwards it, and `origin` as its
