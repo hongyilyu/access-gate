@@ -8,8 +8,9 @@
 //! - [`Team`] holds one Access team's signing keys: fetched when a token first needs one,
 //!   trusted for [`MAX_AGE`], and fetched again at most once a minute. Every check an app makes
 //!   against the team goes through one `Team` and its clones, so one floor holds for them all.
-//! - [`Login`], from [`Team::login`], verifies a person's login to one Access application, as
-//!   [`crate::Auth::Cloudflare`] does for an admin page.
+//! - [`Login`], from [`Team::login`], verifies a person's login to one Access application. In
+//!   [`crate::Auth::Cloudflare`], for an admin page, it reads no claim past the four required.
+//!   In a [`crate::PersonGate`], it reads the login's `email` too, and nothing else.
 //! - [`ServiceToken`], from [`Team::service_token`], verifies a service token's, for a gate of
 //!   the app's own.
 //!

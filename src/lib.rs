@@ -1,21 +1,30 @@
-//! An admin page's gate, for an app that sits behind an identity-aware proxy.
+//! The gates of an app's pages, for an app that sits behind an identity-aware proxy.
 //!
-//! [`AdminGate`] is the page's whole decision. A write must come from the app's own origin,
-//! and every request must pass the gate's [`Auth`], the way it tells a signed-in operator
-//! from a stranger. What passes is an [`Admission`]. What does not is a [`Refusal`], whose
-//! [`Refusal::status`] is the answer.
+//! Both gates decide in the same order. A write must come from the app's own origin. Then the
+//! request's login must verify, unless an [`AdminGate`] holds [`Auth::Skip`]. What passes is an
+//! [`Admission`]. What does not is a [`Refusal`], or from a [`PersonGate`] a [`PersonRefusal`],
+//! whose `status` is the answer.
 //!
-//! Each way to authenticate is an [`Auth`] variant, with its own module:
+//! - [`AdminGate`] is for a page that needs only a verified login, such as an admin page. It
+//!   does not say who signed in. Each way it authenticates is an [`Auth`] variant:
+//!   [`Auth::Cloudflare`], Cloudflare Access's JWT checked again in the app ([`cloudflare`]),
+//!   or [`Auth::Skip`], no check at all, in a debug build only.
+//! - [`PersonGate`] is for pages that keep each person's data apart. It verifies a Cloudflare
+//!   Access login as [`Auth::Cloudflare`] does, and names the [`Person`] whose `email` the
+//!   verified JWT carries. It refuses a verified login with no usable email, which an
+//!   `AdminGate` admits.
 //!
-//! - [`Auth::Cloudflare`]: Cloudflare Access's JWT, checked again in the app ([`cloudflare`]).
-//!   The module also verifies service tokens, for a gate of the app's own.
-//! - [`Auth::Skip`]: no check at all, in a debug build only.
+//! The Access application's Allow policy is the one check of who gets in, so neither gate
+//! compares an email with anything. A [`Person`] is the identity an app keeps each person's data
+//! under. It comes only from the verified JWT's `email` claim, never from the
+//! `Cf-Access-Authenticated-User-Email` header.
 //!
+//! The [`cloudflare`] module also verifies service tokens, for a gate of the app's own.
 //! [`sent_from`] says which origin a request claims to come from, for a gate with its own rule.
 //!
 //! The crate writes no log line. A refusal names only the check that failed, never a byte of a
-//! token nor text from a keys endpoint or the HTTP client, so an app can log any of them as
-//! they are.
+//! token, an email, nor text from a keys endpoint or the HTTP client, so an app can log any of
+//! them as they are.
 
 pub mod cloudflare;
 
@@ -28,15 +37,16 @@ use url::{Origin, Url};
 /// How an [`AdminGate`] tells a signed-in operator from a stranger.
 pub enum Auth {
     /// A login to the admin application in Cloudflare Access, by the JWT Access forwards. It
-    /// reads no claim beyond the four a login must carry: who may sign in is the application's
-    /// Allow policy, the one check of identity, so a token that verifies is theirs, whatever its
-    /// email, or none.
+    /// reads no claim beyond the four a login must carry. The application's Allow policy is the
+    /// one check of who gets in, so a token that verifies is admitted, whatever its email, or
+    /// none. A page that must know who signed in uses a [`PersonGate`].
     Cloudflare(cloudflare::Login),
     /// Every request is the operator's, and nothing is read: for a debug build with no proxy in
     /// front. A build of this crate without debug assertions, as `--release` makes it, has no
     /// such variant, so the bypass cannot reach a deployed binary. An app gates its own use of
     /// it on its own `cfg(debug_assertions)`, and never matches on `Auth`, since a test profile
-    /// may turn debug assertions off for the app alone.
+    /// may turn debug assertions off for the app alone. A [`PersonGate`] has no such bypass in
+    /// any build.
     #[cfg(debug_assertions)]
     Skip,
 }
@@ -89,8 +99,9 @@ impl AdminGate {
 /// 1. For any method but GET and HEAD, the Origin rule, exactly as [`AdminGate`]'s:
 ///    [`Refusal::CrossOrigin`] before any key work.
 /// 2. The request's login, verified as [`Auth::Cloudflare`] verifies one. A token that fails is
-///    refused by the check it failed, whatever its `email`. A service token has no `nbf`, so it
-///    never passes.
+///    refused by the check it failed, unless its `email` is a value serde_json cannot read, which
+///    makes it [`cloudflare::TokenError::Malformed`]. A service token has no `nbf`, so it never
+///    passes.
 /// 3. The login's `email`: a [`Person`], or [`PersonRefusal::NoEmail`].
 ///
 /// It has no debug bypass, so every [`Person`] comes from a verified JWT.
@@ -101,8 +112,8 @@ pub struct PersonGate {
 }
 
 impl PersonGate {
-    /// The gate for pages served at `origin`, which admits the logins `login` verifies.
-    /// Fetches nothing yet.
+    /// The gate for pages served at `origin`. It admits a login that `login` verifies and whose
+    /// `email` is a non-empty string. Fetches nothing yet.
     pub fn new(login: cloudflare::Login, origin: Origin) -> PersonGate {
         PersonGate { origin, login }
     }
@@ -150,8 +161,9 @@ fn admission(writes: bool) -> Admission {
 /// Cloudflare signed it: no case folded, nothing trimmed. Two are equal when their emails are
 /// equal byte for byte. Only the gate makes one.
 ///
-/// `Debug` prints `Person(..)`, so a `{:?}` of a request or of an admission never logs the
-/// email. [`Person::email`] is the one way to it.
+/// `Debug` prints `Person(..)`, so `{:?}` of a `Person`, or of a value that holds one such as
+/// what [`PersonGate::admit`] returns, never prints the email. The request's own headers still
+/// carry it. [`Person::email`] is the one way to it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Person {
     email: String,
@@ -170,38 +182,40 @@ impl fmt::Debug for Person {
     }
 }
 
-/// What [`AdminGate::admit`] lets an admitted request do. Only `admit` makes one.
+/// What a gate lets an admitted request do. Only [`AdminGate::admit`] and [`PersonGate::admit`]
+/// make an `Admission::Write`, since only they make its [`Write`].
 #[must_use]
 #[derive(Debug)]
 pub enum Admission {
     /// GET or HEAD: read a page or an asset. It holds no [`Write`], so nothing that needs one
     /// can run on it.
     Read,
-    /// Any other method, sent from the app's origin by someone the [`Auth`] admits: one write,
+    /// Any other method, sent from the app's origin by someone the gate admits: one write,
     /// which spends the [`Write`].
     Write(Write),
 }
 
-/// Proof that the gate admitted a write. Only [`AdminGate::admit`] makes one, since its field
-/// is private to this crate. Not `Clone` or `Copy`, so an app whose writes each take one by
-/// value makes at most one write per admission.
+/// Proof that a gate admitted a write. Only [`AdminGate::admit`] and [`PersonGate::admit`] make
+/// one, since its field is private to this crate. Not `Clone` or `Copy`, so an app whose writes
+/// each take one by value makes at most one write per admission.
 #[derive(Debug)]
 pub struct Write(());
 
-/// Why an [`AdminGate`] refused a request: its own check, or its [`Auth`]'s.
+/// Why an [`AdminGate`] refused a request, or why a [`PersonGate`] did at a check the two share:
+/// the Origin rule, or the login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
     /// A write whose `Origin`, or whose `Referer` when it sends no `Origin`, names another
     /// origin, `null`, or something that is not a URL, or that sends neither.
     #[error("a write whose Origin or Referer names another origin, or none")]
     CrossOrigin,
-    /// [`Auth::Cloudflare`] did not verify the request's login.
+    /// The request's Cloudflare Access login did not verify.
     #[error(transparent)]
     Cloudflare(#[from] cloudflare::VerifyError),
 }
 
 impl Refusal {
-    /// 403 for another origin, and the [`Auth`]'s own status otherwise. Every variant is named,
+    /// 403 for another origin, and the login's own status otherwise. Every variant is named,
     /// so a new one has to be placed.
     pub fn status(&self) -> StatusCode {
         match self {
