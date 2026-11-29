@@ -6,6 +6,8 @@ use access_gate::cloudflare::VerifyError;
 use access_gate::{PersonGate, PersonRefusal, Refusal};
 use http::header::{ORIGIN, REFERER};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use serde_json::json;
+use url::Url;
 
 use support::{APP, FAMILY, Team, app, request, sign};
 
@@ -40,8 +42,8 @@ async fn the_authenticated_user_email_header_alone_is_no_login() {
 async fn two_assertions_are_no_login_even_when_each_verifies() {
     let team = Team::start().await;
     let gate = PersonGate::new(team.verifier().login(FAMILY), app());
-    let a = sign(&team.login(FAMILY, "a@example.com"));
-    let b = sign(&team.login(FAMILY, "b@example.com"));
+    let a = sign(&team.person_claims(FAMILY, "a@example.com"));
+    let b = sign(&team.person_claims(FAMILY, "b@example.com"));
     for second in [b.as_str(), a.as_str(), "not a jwt"] {
         let mut headers = request(&a, None);
         headers.append(
@@ -59,7 +61,7 @@ async fn two_assertions_are_no_login_even_when_each_verifies() {
 async fn a_cross_origin_write_is_refused_with_403_before_any_key_fetch() {
     let team = Team::start().await;
     let gate = PersonGate::new(team.verifier().login(FAMILY), app());
-    let token = sign(&team.login(FAMILY, "someone@example.com"));
+    let token = sign(&team.person_claims(FAMILY, "someone@example.com"));
     for method in &WRITES {
         for origin in [Some("https://evil.example"), None] {
             let refused = gate
@@ -135,12 +137,34 @@ async fn a_write_passes_the_origin_rule_only_when_every_origin_or_else_every_ref
 fn a_person_gate_is_shared_across_threads_and_its_admit_sent_between_them() {
     fn shared<T: Send + Sync>(_: &T) {}
     fn sent<F: Send>(_: &F) {}
-    let url = url::Url::parse("https://team.test/").unwrap();
+    let url = Url::parse("https://team.test/").unwrap();
     let team = access_gate::cloudflare::Team::new(&url, |_| {}).unwrap();
     let gate = PersonGate::new(team.login(FAMILY), app());
     shared(&gate);
     let headers = HeaderMap::new();
     sent(&gate.admit(&Method::GET, &headers));
+}
+
+/// Keys that cannot be fetched are the team's fault, so the answer is 503. spotter's page signs in
+/// again on a 401, which would not help.
+#[tokio::test]
+async fn a_person_gate_whose_keys_cannot_be_fetched_answers_503() {
+    let unreachable = Url::parse("https://127.0.0.1:1/").unwrap();
+    let team = access_gate::cloudflare::Team::new(&unreachable, |_| {}).unwrap();
+    let gate = PersonGate::new(team.login(FAMILY), app());
+    let token = sign(&json!({ "email": "someone@example.com" }));
+    let refused = gate
+        .admit(&Method::GET, &request(&token, None))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            PersonRefusal::Refused(Refusal::Cloudflare(VerifyError::Keys(_)))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 /// Tests that verify a token. Each needs a key fetch from the fake team over plain http, and only
@@ -180,7 +204,7 @@ mod verified {
     async fn a_verified_login_is_the_person_its_email_names_with_ascii_letters_lowercased() {
         let team = Team::start().await;
         let gate = family(&team);
-        let mom = sign(&team.login(FAMILY, "Mom@Example.com"));
+        let mom = sign(&team.person_claims(FAMILY, "Mom@Example.com"));
         let (person, admission) = gate
             .admit(&Method::GET, &request(&mom, None))
             .await
@@ -202,7 +226,7 @@ mod verified {
         assert!(matches!(admission, Admission::Read));
 
         for email in ["mom@example.com", "MOM@EXAMPLE.COM", "mOm@eXaMpLe.CoM"] {
-            let token = sign(&team.login(FAMILY, email));
+            let token = sign(&team.person_claims(FAMILY, email));
             let (same, _) = gate
                 .admit(&Method::GET, &request(&token, None))
                 .await
@@ -219,7 +243,7 @@ mod verified {
             ("ZOË@Example.com", "zoË@example.com"),
             ("\u{212A}id@example.com", "\u{212A}id@example.com"),
         ] {
-            let token = sign(&team.login(FAMILY, email));
+            let token = sign(&team.person_claims(FAMILY, email));
             let (other, _) = gate
                 .admit(&Method::GET, &request(&token, None))
                 .await
@@ -233,7 +257,7 @@ mod verified {
     async fn the_email_comes_from_the_token_never_from_the_authenticated_user_email_header() {
         let team = Team::start().await;
         let gate = family(&team);
-        let mut headers = request(&sign(&team.login(FAMILY, "a@example.com")), None);
+        let mut headers = request(&sign(&team.person_claims(FAMILY, "a@example.com")), None);
         headers.insert(
             "cf-access-authenticated-user-email",
             HeaderValue::from_static("b@example.com"),
@@ -246,8 +270,8 @@ mod verified {
     async fn a_token_whose_email_was_changed_after_signing_is_refused() {
         let team = Team::start().await;
         let gate = family(&team);
-        let signed = sign(&team.login(FAMILY, "a@example.com"));
-        let forged = with_payload(&signed, &team.login(FAMILY, "b@example.com"));
+        let signed = sign(&team.person_claims(FAMILY, "a@example.com"));
+        let forged = with_payload(&signed, &team.person_claims(FAMILY, "b@example.com"));
         let refused = gate
             .admit(&Method::GET, &request(&forged, None))
             .await
@@ -268,7 +292,7 @@ mod verified {
             Some(json!({ "address": "someone@example.com" })),
             Some(json!(["someone@example.com"])),
         ] {
-            let claims = with_email(team.login(FAMILY, "x@example.com"), email.as_ref());
+            let claims = with_email(team.person_claims(FAMILY, "x@example.com"), email.as_ref());
             let mut headers = request(&sign(&claims), None);
             // The header names someone, and is still not read.
             headers.insert(
@@ -313,7 +337,7 @@ mod verified {
         let team = Team::start().await;
         let gate = family(&team);
         let now = now();
-        let login = || team.login(FAMILY, "someone@example.com");
+        let login = || team.person_claims(FAMILY, "someone@example.com");
         let mut expired = with_email(login(), None);
         expired["exp"] = json!(now - 3600);
         expired["nbf"] = json!(now - 7200);
@@ -339,6 +363,39 @@ mod verified {
         }
     }
 
+    /// The one exception `PersonGate`'s docs name, which holds only once the signature does.
+    #[tokio::test]
+    async fn an_email_serde_json_cannot_read_is_malformed_after_the_signature_check() {
+        let team = Team::start().await;
+        let gate = family(&team);
+        let lone_surrogate = |mut claims: Value| {
+            claims["email"] = json!("EMAIL");
+            claims.to_string().replace(r#""EMAIL""#, r#""\ud800""#)
+        };
+        let mut expired = team.person_claims(FAMILY, "a@example.com");
+        expired["exp"] = json!(now() - 3600);
+        expired["nbf"] = json!(now() - 7200);
+        let malformed = PersonRefusal::Refused(Refusal::Cloudflare(VerifyError::Token(
+            TokenError::Malformed,
+        )));
+        let signed = sign(&lone_surrogate(expired));
+        let refused = gate
+            .admit(&Method::GET, &request(&signed, None))
+            .await
+            .unwrap_err();
+        assert_eq!(refused, malformed);
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+        let genuine = sign(&team.person_claims(FAMILY, "a@example.com"));
+        let unsigned = lone_surrogate(team.person_claims(FAMILY, "a@example.com"));
+        let forged = with_payload(&genuine, &unsigned);
+        let refused = gate
+            .admit(&Method::GET, &request(&forged, None))
+            .await
+            .unwrap_err();
+        assert_eq!(refused, invalid(Check::Signature));
+    }
+
     /// cameo's and notion-rss's tests pin this: the Allow policy decides who gets in, and the
     /// admin gate reads no email.
     #[tokio::test]
@@ -352,7 +409,7 @@ mod verified {
             Some(json!(7)),
         ] {
             let token = sign(&with_email(
-                team.login(ADMIN, "x@example.com"),
+                team.person_claims(ADMIN, "x@example.com"),
                 email.as_ref(),
             ));
             let read = gate.admit(&Method::GET, &request(&token, None)).await;
@@ -364,7 +421,7 @@ mod verified {
     async fn a_persons_debug_never_prints_the_email() {
         let team = Team::start().await;
         let gate = family(&team);
-        let token = sign(&team.login(FAMILY, "someone@example.com"));
+        let token = sign(&team.person_claims(FAMILY, "someone@example.com"));
         let admitted = gate.admit(&Method::GET, &request(&token, None)).await;
         let (person, _) = admitted.as_ref().unwrap();
         assert_eq!(format!("{person:?}"), "Person(..)");

@@ -98,10 +98,13 @@ impl AdminGate {
 ///
 /// 1. For any method but GET and HEAD, the Origin rule, exactly as [`AdminGate`]'s:
 ///    [`Refusal::CrossOrigin`] before any key work.
-/// 2. The request's login, verified as [`Auth::Cloudflare`] verifies one. A token that fails is
-///    refused by the check it failed, unless its `email` is a value serde_json cannot read, which
-///    makes it [`cloudflare::TokenError::Malformed`]. A service token has no `nbf`, so it never
-///    passes.
+/// 2. The request's login, verified as [`Auth::Cloudflare`] verifies one. A token that fails a
+///    check is refused by that check, with one exception. jsonwebtoken parses the claims after
+///    the signature check and before the `exp`, `nbf`, `iss`, and `aud` checks. So a signed
+///    token whose `email` serde_json cannot read is [`cloudflare::TokenError::Malformed`], even
+///    when it has expired. Such an `email` can be a lone surrogate escape, a number past `f64`'s
+///    range, nesting deeper than 128, or a second `email` key. Cloudflare signs no such token. A
+///    service token has no `nbf`, so it never passes.
 /// 3. The login's `email`: a [`Person`], or [`PersonRefusal::NoEmail`].
 ///
 /// It has no debug bypass, so every [`Person`] comes from a verified JWT.
@@ -162,7 +165,7 @@ fn admission(writes: bool) -> Admission {
 /// in it changes. Nothing is trimmed, and no letter past ASCII is folded, since Unicode
 /// lowercasing turns a Kelvin sign (U+212A) into `k` and so joins two addresses, and its tables
 /// grow with each Unicode version Rust takes up. Two are equal when their emails are equal byte
-/// for byte. Only the gate makes one.
+/// for byte. Only this crate makes one, from a verified JWT.
 ///
 /// `Debug` prints `Person(..)`, so `{:?}` of a `Person`, or of a value that holds one such as
 /// what [`PersonGate::admit`] returns, never prints the email. The request's own headers still
@@ -173,6 +176,15 @@ pub struct Person {
 }
 
 impl Person {
+    /// The person a verified JWT's `email` claim names, or `None` for an empty one.
+    pub(crate) fn from_claim(mut email: String) -> Option<Person> {
+        if email.is_empty() {
+            return None;
+        }
+        email.make_ascii_lowercase();
+        Some(Person { email })
+    }
+
     /// The email, ASCII-lowercased and never empty: the key an app keeps this person's data
     /// under.
     pub fn email(&self) -> &str {
@@ -186,8 +198,8 @@ impl fmt::Debug for Person {
     }
 }
 
-/// What a gate lets an admitted request do. Only [`AdminGate::admit`] and [`PersonGate::admit`]
-/// make an `Admission::Write`, since only they make its [`Write`].
+/// What a gate lets an admitted request do. Only a gate's `admit` makes an `Admission::Write`,
+/// since no one outside this crate can make a [`Write`].
 #[must_use]
 #[derive(Debug)]
 pub enum Admission {
@@ -199,9 +211,9 @@ pub enum Admission {
     Write(Write),
 }
 
-/// Proof that a gate admitted a write. Only [`AdminGate::admit`] and [`PersonGate::admit`] make
-/// one, since its field is private to this crate. Not `Clone` or `Copy`, so an app whose writes
-/// each take one by value makes at most one write per admission.
+/// Proof that a gate admitted a write. Only a gate's `admit` makes one, since its field is
+/// private to this crate. Not `Clone` or `Copy`, so an app whose writes each take one by value
+/// makes at most one write per admission.
 #[derive(Debug)]
 pub struct Write(());
 

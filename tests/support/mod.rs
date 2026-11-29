@@ -3,6 +3,7 @@
 //! them. Modeled on cameo's `tests/support/team.rs`. Only a debug build of access-gate fetches
 //! keys over plain http, so only a debug build verifies a token against it.
 
+use std::fmt::Display;
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -72,7 +73,7 @@ impl Team {
 
     /// A person's claims for a login to the application of `audience`, as Access issues them,
     /// with `email` as given, valid for another hour.
-    pub fn login(&self, audience: &str, email: &str) -> Value {
+    pub fn person_claims(&self, audience: &str, email: &str) -> Value {
         let now = now();
         json!({
             "aud": [audience],
@@ -106,8 +107,8 @@ fn b64(bytes: impl AsRef<[u8]>) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// A JWT of `claims`, signed RS256 (PKCS#1 v1.5, SHA-256) with `k1`.
-pub fn sign(claims: &Value) -> String {
+/// A JWT of `claims`, a `Value` or raw JSON text, signed RS256 (PKCS#1 v1.5, SHA-256) with `k1`.
+pub fn sign(claims: &impl Display) -> String {
     let header = json!({ "alg": "RS256", "kid": "k1", "typ": "JWT" });
     let message = format!("{}.{}", b64(header.to_string()), b64(claims.to_string()));
     let mut signature = vec![0; KEY.public_modulus_len()];
@@ -124,7 +125,7 @@ pub fn sign(claims: &Value) -> String {
 /// `token` with its payload replaced by `claims`, keeping its header and signature, which did not
 /// sign `claims`. Only the tests that verify a token use it, and only a debug build runs them.
 #[cfg(debug_assertions)]
-pub fn with_payload(token: &str, claims: &Value) -> String {
+pub fn with_payload(token: &str, claims: &impl Display) -> String {
     let parts: Vec<&str> = token.split('.').collect();
     format!("{}.{}.{}", parts[0], b64(claims.to_string()), parts[2])
 }

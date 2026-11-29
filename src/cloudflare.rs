@@ -102,25 +102,19 @@ impl Login {
 
     /// The person the request's one `Cf-Access-Jwt-Assertion` names by its `email`, once it
     /// checks out as [`Login::verify`] checks it. `Ok(None)` for a token that checks out with no
-    /// usable email. The email's ASCII letters are lowercased, and nothing else in it changes.
-    /// No other claim is read.
+    /// usable email. No other claim is read.
     pub(crate) async fn person(&self, headers: &HeaderMap) -> Result<Option<Person>, VerifyError> {
         let claims = self.0.verify::<PersonClaims>(headers).await?;
         Ok(match claims.email {
-            Some(Claimed::Text(mut email)) if !email.is_empty() => {
-                email.make_ascii_lowercase();
-                Some(Person { email })
-            }
+            Some(Claimed::Text(email)) => Person::from_claim(email),
             _ => None,
         })
     }
 }
 
-/// The one claim [`Login::person`] reads. jsonwebtoken parses the claims before it checks them,
-/// so any `email` that serde_json can read parses, and a token is refused by the check it failed.
-/// An `email` it cannot read, such as a lone surrogate escape, a number past `f64`'s range, or
-/// nesting deeper than 128, fails the parse as [`TokenError::Malformed`] ahead of the checks, as
-/// does a second `email` key. Cloudflare signs none of these.
+/// The one claim [`Login::person`] reads. Any `email` that serde_json can read parses, so a
+/// token is refused by the check it failed. An `email` it cannot read is
+/// [`TokenError::Malformed`], as [`crate::PersonGate`] says.
 #[derive(Deserialize)]
 struct PersonClaims {
     email: Option<Claimed>,

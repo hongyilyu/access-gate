@@ -4,7 +4,7 @@ The gates of an app's pages. The app sits behind an identity-aware proxy and che
 
 Both gates decide every request in the same order:
 
-1. A write (any method but GET and HEAD) must send an `Origin`, or a `Referer` when it sends no `Origin`, and every one must name the app's origin. Otherwise the answer is 403. This check runs first, so a forged write costs nothing.
+1. A write (any method but GET and HEAD) must send an `Origin`, or a `Referer` when it sends no `Origin`, and every one must name the app's origin. Otherwise the answer is 403. This check runs first, so a forged write costs nothing. A browser sends `Origin: null` for a form post from a page whose `Referrer-Policy` is `no-referrer`, so a page whose forms must pass uses another policy, such as `same-origin`. A `fetch` write in its default mode sends its real `Origin` under any policy.
 2. The request's login must verify, unless an `AdminGate` holds `Auth::Skip` in a debug build. A missing or bad token is 401. Keys that cannot be fetched are 503.
 
 What passes is an `Admission`. `Admission::Write` carries a `Write`, a proof that only a gate makes, so an app can require one for every write it runs.
@@ -22,9 +22,9 @@ To add another way, add a variant and its module, and give its error a variant i
 
 `PersonGate` is for pages that keep each person's data apart. It verifies a Cloudflare Access login as `Auth::Cloudflare` does, in the same order, and answers `(Person, Admission)`.
 
-- `Person::email()` is the identity such an app keeps each person's data under. It is the verified JWT's `email` claim with its ASCII letters lowercased, so `Mom@Example.com` and `mom@example.com` are one person. Nothing else changes. Nothing is trimmed, and no letter past ASCII is folded, since Unicode lowercasing turns a Kelvin sign (U+212A) into `k` and so joins two addresses, and its tables grow with each Unicode version Rust takes up. It never comes from the `Cf-Access-Authenticated-User-Email` header. The Allow policy still decides who gets in, and the gate compares the email to nothing.
-- A token that fails a check is refused by that check. The exception is a token whose `email` serde_json cannot read, such as a lone surrogate escape or a number past `f64`'s range, or that has a second `email` key. That token is `Malformed`, 401. Cloudflare signs none of these.
-- A login that verifies with no usable email (missing, `null`, not a string, or empty) is `PersonRefusal::NoEmail`, 403. Signing in again would bring the same token.
+- `Person::email()` is the identity such an app keeps each person's data under. It is the verified JWT's `email` claim with its ASCII letters lowercased, so `Mom@Example.com` and `mom@example.com` are one person. Nothing else in it changes, for the reasons `Person`'s docs give. It never comes from the `Cf-Access-Authenticated-User-Email` header. The Allow policy still decides who gets in, and the gate compares the email to nothing.
+- A token that fails a check is refused by that check. `PersonGate`'s docs name the one exception, a signed token whose `email` serde_json cannot read, which is `Malformed`, 401. Cloudflare signs no such token.
+- A login that verifies with no usable email is `PersonRefusal::NoEmail`, 403. Signing in again would bring the same token.
 - A service token never passes, since it has no `nbf`, which a login must carry.
 - There is no debug bypass, and no way to make a `Person` outside the crate. To develop or test without Cloudflare, verify against a fake team on plain http, which a debug build of the crate allows. `tests/support` here is one.
 
@@ -39,12 +39,14 @@ let team = cloudflare::Team::new(&team_url, |count| log_fetch(count))?;
 let admin = AdminGate::new(Auth::Cloudflare(team.login(&admin_aud)), public_origin.clone());
 let family = PersonGate::new(team.login(&family_aud), public_origin);
 
+// Under /admin, which its own Access application guards.
 match admin.admit(request.method(), request.headers()).await {
     Ok(Admission::Read) => { /* serve the page */ }
     Ok(Admission::Write(write)) => { /* run one write, spending `write` */ }
     Err(refusal) => { /* log `refusal`, answer `refusal.status()` with an empty body */ }
 }
 
+// On every other page.
 match family.admit(request.method(), request.headers()).await {
     Ok((person, Admission::Read)) => { /* serve the page of `person.email()` */ }
     Ok((person, Admission::Write(write))) => { /* one write to `person.email()`'s data, spending `write` */ }
